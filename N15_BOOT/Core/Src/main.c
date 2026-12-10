@@ -40,6 +40,7 @@
 #define CMD_START  0x01U    /* 上位机说：我要开始升级了，去擦 Flash */
 #define CMD_DATA   0x02U    /* 上位机说：这 256 字节写进 Flash */
 #define CMD_END    0x03U    /* 上位机说：发完了 */
+#define APP_SIZE   0x30000U   /* App 区大小 = 192 KB，写超过这个界限就拒绝 */
 
 /* USER CODE END PD */
 
@@ -61,6 +62,7 @@ static uint16_t frameNeed  = 0;        /* 这一帧总共该有几个字节（�
 static uint16_t frameData  = 0;        /* 数据段占几个字节 */
 static uint8_t  parseState = 0;        /* 0 = 找 55；1 = 等 AA；2 = 正在收 */
 static uint8_t fw_stage = 0;    /* 升级阶段：0 = 空闲；1 = 已收到开始帧，正在收数据 */
+static uint32_t write_addr = 0;   /* 下一帧数据写到哪个地址；收到开始帧时重置为 APP_ADDR */
 
 /* USER CODE END PV */
 
@@ -68,6 +70,7 @@ static uint8_t fw_stage = 0;    /* 升级阶段：0 = 空闲；1 = 已收到开�
 void SystemClock_Config(void);
 /* USER CODE BEGIN PFP */
 static uint8_t Flash_EraseApp(void);
+static uint8_t Flash_WriteApp(uint32_t addr, const uint8_t *p, uint32_t n);
 
 /* USER CODE END PFP */
 static uint8_t Ring_Pop(uint8_t *out);
@@ -315,6 +318,33 @@ static uint8_t Flash_EraseApp(void)
   return (st == HAL_OK) ? 1U : 0U;             /* HAL_OK 才是真成功 */
 }
 
+/**
+  * @brief  把一段字节写进 Flash 指定地址
+  * @param  addr  起始地址，必须在 App 区内，且已经擦过（内容为 0xFF）
+  * @param  p     要写的数据首字节
+  * @param  n     写几个字节
+  * @retval 1 = 全部写成功；0 = 中途失败
+  */
+static uint8_t Flash_WriteApp(uint32_t addr, const uint8_t *p, uint32_t n)
+{
+  uint32_t i;
+
+  HAL_FLASH_Unlock();                    /* 解锁：允许编程 */
+
+  for (i = 0; i < n; i++)                /* 一个字节一个字节写 */
+  {
+    /* FLASH_TYPEPROGRAM_BYTE = 每次写 1 字节；addr + i 是这一字节的落点 */
+    if (HAL_FLASH_Program(FLASH_TYPEPROGRAM_BYTE, addr + i, (uint64_t)p[i]) != HAL_OK)
+    {
+      HAL_FLASH_Lock();                  /* 出错也要记得上锁 */
+      return 0U;
+    }
+  }
+
+  HAL_FLASH_Lock();                      /* 上锁，保护起来 */
+  return 1U;
+}
+
 
 /**
   * @brief  从环形缓冲取出一个字节（和 Boot_PushBytes 配对的"取"）
@@ -393,7 +423,11 @@ static void Frame_Parse(void)
         {
           case CMD_START:                         /* 开始升级 */
             ok = Flash_EraseApp();                /* 擦 App 区，1 = 成功 */
-            if (ok != 0U) { fw_stage = 1; }       /* 只有擦成功才允许收数据帧 */
+            if (ok != 0U)
+            {
+              fw_stage   = 1;                     /* 允许收数据帧 */
+              write_addr = APP_ADDR;              /* 写指针回到 App 区开头 */
+            }
             break;
 
           case CMD_DATA:                          /* 一帧数据 */
@@ -401,8 +435,20 @@ static void Frame_Parse(void)
             {
               ok = 0U;
             }
-            /* 写 Flash 的代码下一块填在这里 */
+            else if ((write_addr + frameData) > (APP_ADDR + APP_SIZE))   /* 越界保护 */
+            {
+              ok = 0U;                            /* 写到 App 区外面了，拒绝 */
+            }
+            else if (Flash_WriteApp(write_addr, &frameBuf[5], frameData) == 0U)
+            {
+              ok = 0U;                            /* Flash 编程失败 */
+            }
+            else
+            {
+              write_addr += frameData;            /* 写成功，指针往前推 */
+            }
             break;
+
 
           case CMD_END:                           /* 发完了 */
             fw_stage = 0;                         /* 回到空闲，允许下一轮升级 */
