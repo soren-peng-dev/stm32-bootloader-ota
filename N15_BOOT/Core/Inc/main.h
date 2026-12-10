@@ -54,7 +54,7 @@ void Error_Handler(void);
 
 /* USER CODE BEGIN EFP */
 void Boot_PushBytes(uint8_t *p, uint32_t n);   /* 声明：中断里调用它把字节丢进来 */
-
+uint32_t CRC32_Calc(const uint8_t *p,uint32_t n);
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/

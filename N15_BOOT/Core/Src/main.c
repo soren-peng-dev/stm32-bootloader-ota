@@ -61,6 +61,7 @@ void SystemClock_Config(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+static const uint8_t crcTest[9] = {'1','2','3','4','5','6','7','8','9'};   /* 标准测试串 */
 
 /* USER CODE END 0 */
 
@@ -96,6 +97,16 @@ int main(void)
   MX_GPIO_Init();
   MX_USB_DEVICE_Init();
   /* USER CODE BEGIN 2 */
+/* CRC32 自检：算错了就直接在这里卡死，用"极快闪"和正常启动区分开 */
+  if (CRC32_Calc(crcTest, 9) != 0xCBF43926U)
+  {
+    while (1)
+    {
+      HAL_GPIO_TogglePin(GPIOC, GPIO_PIN_13);
+      HAL_Delay(50);              /* 50 ms 一闪，比正常快闪快一倍多 */
+    }
+  }
+
   for (i = 0; i < 3; i++)              /* 快闪 3 下：boot 的身份标志 */
   {
     HAL_GPIO_WritePin(GPIOC, GPIO_PIN_13, GPIO_PIN_RESET);   /* 低电平 = 灯亮 */
@@ -231,6 +242,37 @@ void Boot_PushBytes(uint8_t *p, uint32_t n)
       rxHead = next;                           /* 写指针前进 */
     }
   }
+}
+
+/**
+  * @brief  算一串字节的 CRC32（标准 IEEE 802.3，与 zlib.crc32 结果一致）
+  * @param  p  数据首字节地址
+  * @param  n  一共几个字节
+  * @retval 4 字节指纹
+  */
+uint32_t CRC32_Calc(const uint8_t *p, uint32_t n)
+{
+  uint32_t crc = 0xFFFFFFFFU;     /* 初值：全 1。标准规定，不是随便填的 */
+  uint32_t k, b;                  /* k = 第几个字节；b = 一个字节里的第几位 */
+
+  for (k = 0; k < n; k++)         /* 一个字节一个字节处理 */
+  {
+    crc ^= p[k];                  /* 把这个字节异或到 crc 的最低 8 位里 */
+
+    for (b = 0; b < 8; b++)       /* 一个字节 8 位，逐位处理 */
+    {
+      if ((crc & 1U) != 0U)       /* 看最低位是不是 1 */
+      {
+        crc = (crc >> 1) ^ 0xEDB88320U;   /* 是 1：右移一位，再异或标准多项式 */
+      }
+      else
+      {
+        crc = crc >> 1;           /* 是 0：只右移一位 */
+      }
+    }
+  }
+
+  return ~crc;                    /* 最后取反输出。也是标准规定，少一步结果全错 */
 }
 
 /* USER CODE END 4 */

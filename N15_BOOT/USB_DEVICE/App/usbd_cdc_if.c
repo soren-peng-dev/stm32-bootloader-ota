@@ -23,7 +23,7 @@
 #include "main.h"    /* 为了拿到 Boot_PushBytes 的声明 */
 
 /* USER CODE BEGIN INCLUDE */
-#include "main.h"    /* 为了拿到 Boot_PushBytes 的声明 */
+
 /* USER CODE END INCLUDE */
 
 /* Private typedef -----------------------------------------------------------*/
