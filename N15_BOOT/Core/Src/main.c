@@ -37,6 +37,9 @@
 #define APP_ADDR  0x08010000U
 #define FRAME_BUF_SIZE  512U   /* 传送带长度（字节）。一帧最大 265，512 能装下将近两帧 */
 #define FRAME_MAX  265U   /* 一帧最大：5 字节头 + 256 数据 + 4 校验 */
+#define CMD_START  0x01U    /* 上位机说：我要开始升级了，去擦 Flash */
+#define CMD_DATA   0x02U    /* 上位机说：这 256 字节写进 Flash */
+#define CMD_END    0x03U    /* 上位机说：发完了 */
 
 /* USER CODE END PD */
 
@@ -57,12 +60,14 @@ static uint16_t frameLen   = 0;        /* 已经攒了几个字节 */
 static uint16_t frameNeed  = 0;        /* 这一帧总共该有几个字节（读了长度字段才知道） */
 static uint16_t frameData  = 0;        /* 数据段占几个字节 */
 static uint8_t  parseState = 0;        /* 0 = 找 55；1 = 等 AA；2 = 正在收 */
+static uint8_t fw_stage = 0;    /* 升级阶段：0 = 空闲；1 = 已收到开始帧，正在收数据 */
 
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
 /* USER CODE BEGIN PFP */
+static uint8_t Flash_EraseApp(void);
 
 /* USER CODE END PFP */
 static uint8_t Ring_Pop(uint8_t *out);
@@ -280,6 +285,38 @@ uint32_t CRC32_Calc(const uint8_t *p, uint32_t n)
 }
 
 /**
+  * @brief  擦除 App 区（扇区 4 和 5，共 192 KB）
+  * @note   擦完这两片区域全是 0xFF，之后才能往里写
+  * @retval 1 = 成功；0 = 失败
+  */
+static uint8_t Flash_EraseApp(void)
+{
+  FLASH_EraseInitTypeDef er;      /* 擦除参数结构体，下面逐项填 */
+  uint32_t sector_err = 0;        /* 出错时内核会填"是哪个扇区出的问题" */
+  HAL_StatusTypeDef st;
+
+  er.TypeErase    = FLASH_TYPEERASE_SECTORS;   /* 按"扇区"擦，不是按页、不是整片 */
+  er.VoltageRange = FLASH_VOLTAGE_RANGE_3;     /* 供电 2.7~3.6V，用 32 位并行度写 */
+  er.Banks        = FLASH_BANK_1;              /* F411 只有一个 bank，填了也被忽略 */
+  er.Sector       = FLASH_SECTOR_4;            /* 从扇区 4 开始 —— 地址 0x08010000 */
+  er.NbSectors    = 2U;                        /* 连着擦 2 个：扇区 4 和扇区 5 */
+
+  HAL_FLASH_Unlock();                          /* 解锁：不解除写保护，擦除指令会被拒绝 */
+
+  /* 清掉可能残留的错误标志，否则上一次的旧错误会让这次直接返回失败 */
+  __HAL_FLASH_CLEAR_FLAG(FLASH_FLAG_EOP   | FLASH_FLAG_OPERR  |
+                         FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
+                         FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
+
+  st = HAL_FLASHEx_Erase(&er, &sector_err);    /* 真正开始擦，这个函数会阻塞到擦完 */
+
+  HAL_FLASH_Lock();                            /* 上锁：擦写完立刻保护起来 */
+
+  return (st == HAL_OK) ? 1U : 0U;             /* HAL_OK 才是真成功 */
+}
+
+
+/**
   * @brief  从环形缓冲取出一个字节（和 Boot_PushBytes 配对的"取"）
   * @param  out  取到的字节存到这个地址
   * @retval 1 = 取到了；0 = 缓冲是空的
@@ -348,14 +385,41 @@ static void Frame_Parse(void)
       /* 自己重算：范围是"头 + 数据"，不含帧尾那 4 字节 */
       crcCalc = CRC32_Calc(frameBuf, (uint32_t)(5U + frameData));
 
-      if (crcRecv == crcCalc)
+      if (crcRecv == crcCalc)                     /* 第一步永远是验指纹 */
       {
-        CDC_Transmit_FS((uint8_t *)"OK\r\n", 4U);
+        uint8_t ok = 1U;                          /* 1 = 这一帧处理成功；0 = 失败 */
+
+        switch (frameBuf[2])                      /* 第二步看这一帧要我干什么 */
+        {
+          case CMD_START:                         /* 开始升级 */
+            ok = Flash_EraseApp();                /* 擦 App 区，1 = 成功 */
+            if (ok != 0U) { fw_stage = 1; }       /* 只有擦成功才允许收数据帧 */
+            break;
+
+          case CMD_DATA:                          /* 一帧数据 */
+            if (fw_stage != 1U)                   /* 没收到开始帧就来数据，拒收 */
+            {
+              ok = 0U;
+            }
+            /* 写 Flash 的代码下一块填在这里 */
+            break;
+
+          case CMD_END:                           /* 发完了 */
+            fw_stage = 0;                         /* 回到空闲，允许下一轮升级 */
+            break;
+
+          default:                                /* 不认识的指令：不理，但仍然回 OK */
+            break;
+        }
+
+        if (ok != 0U) { CDC_Transmit_FS((uint8_t *)"OK\r\n", 4U); }
+        else          { CDC_Transmit_FS((uint8_t *)"REJECT\r\n", 8U); }
       }
       else
       {
         CDC_Transmit_FS((uint8_t *)"CRC FAIL\r\n", 10U);
       }
+
 
       frameLen = 0; frameNeed = 0; frameData = 0; parseState = 0;   /* 复位，准备下一帧 */
     }
