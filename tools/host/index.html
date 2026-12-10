@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bootloader 升级工具</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --card: #ffffff;
+    --line: #e3e6ea;
+    --text: #1c1f23;
+    --muted: #6b7280;
+    --accent: #2563eb;
+    --ok: #15803d;
+    --ok-bg: #e8f5ec;
+    --bad: #b91c1c;
+    --bad-bg: #fdeaea;
+    --mono: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #16181c;
+      --card: #1f2227;
+      --line: #2f343b;
+      --text: #e8eaed;
+      --muted: #9aa1ab;
+      --accent: #4f8cf7;
+      --ok: #6ee7a0;
+      --ok-bg: #16301f;
+      --bad: #fb9a9a;
+      --bad-bg: #331a1a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 24px 16px 48px;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.6 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+  }
+  .wrap { max-width: 760px; margin: 0 auto; }
+  h1 { font-size: 19px; font-weight: 500; margin: 0 0 4px; }
+  .sub { color: var(--muted); font-size: 13px; margin: 0 0 20px; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 16px 18px;
+    margin-bottom: 14px;
+  }
+  h2 { font-size: 14px; font-weight: 500; margin: 0 0 10px; }
+  .hint { color: var(--muted); font-size: 12.5px; margin: 0 0 12px; }
+  .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  button {
+    font: inherit;
+    font-size: 13px;
+    padding: 7px 16px;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    background: var(--card);
+    color: var(--text);
+    cursor: pointer;
+  }
+  button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.primary:hover:not(:disabled) { opacity: .9; color: #fff; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); display: inline-block; }
+  .dot.on { background: var(--ok); }
+  .muted { color: var(--muted); font-size: 12.5px; }
+  .progress {
+    height: 8px;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    overflow: hidden;
+    margin: 12px 0 8px;
+  }
+  .progress > div { height: 100%; width: 0; background: var(--accent); transition: width .12s linear; }
+  #log {
+    font-family: var(--mono);
+    font-size: 12px;
+    line-height: 1.7;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 10px 12px;
+    height: 220px;
+    overflow: auto;
+    margin: 0;
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
+  .line-ok { color: var(--ok); }
+  .line-bad { color: var(--bad); }
+  .line-dim { color: var(--muted); }
+  .case {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 6px 10px;
+    border-radius: 6px;
+    font-size: 13px;
+    margin-bottom: 4px;
+  }
+  .case.pass { background: var(--ok-bg); color: var(--ok); }
+  .case.fail { background: var(--bad-bg); color: var(--bad); }
+  input[type=file] { font-size: 13px; color: var(--muted); }
+  .warn {
+    font-size: 12.5px;
+    color: var(--muted);
+    background: var(--bg);
+    border-left: 2px solid var(--accent);
+    padding: 8px 12px;
+    border-radius: 0 6px 6px 0;
+    margin: 12px 0 0;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Bootloader 升级工具</h1>
+  <p class="sub">STM32F411 · USB CDC · 帧协议 55 AA + 指令 + 长度 + 数据 + CRC32</p>
+
+  <div class="card">
+    <div class="row">
+      <button id="btnConnect" class="primary">连接串口</button>
+      <span><span class="dot" id="dot"></span> <span class="muted" id="connState">未连接</span></span>
+      <button id="btnClose" disabled>断开</button>
+    </div>
+    <p class="hint" style="margin-top:12px;margin-bottom:0">
+      板子上电后 LED 快闪 3 下、然后常亮 = 停在 boot 等升级。此时点「连接串口」，在弹窗里选它的 COM 口。
+    </p>
+  </div>
+
+  <div class="card">
+    <h2>诊断</h2>
+    <p class="hint">发 4 组用例，确认帧协议在真机上对得上。全 PASS 才算第②步过关。</p>
+    <button id="btnDiag" disabled>跑 4 组用例</button>
+    <div id="diagResult" style="margin-top:10px"></div>
+  </div>
+
+  <div class="card">
+    <h2>升级</h2>
+    <p class="hint">选 Keil 编出来的 .bin，点开始。每帧收到 OK 才发下一帧，失败自动重发 3 次。</p>
+    <div class="row">
+      <input type="file" id="fileBin" accept=".bin">
+      <span class="muted" id="fileInfo">未选择文件</span>
+    </div>
+    <div class="progress"><div id="bar"></div></div>
+    <div class="row">
+      <span class="muted" id="progressText">—</span>
+      <button id="btnUpgrade" disabled>开始升级</button>
+    </div>
+    <p class="warn">
+      当前阶段只验证传输链路，<b>还不会真的写 Flash</b>。要等第③步加上擦写指令，这里才会真的换程序。
+    </p>
+  </div>
+
+  <div class="card">
+    <h2>日志</h2>
+    <pre id="log"></pre>
+  </div>
+</div>
+
+<script>
+"use strict";
+
+const MAGIC = [0x55, 0xAA];
+const CMD_START = 0x01;
+const CMD_DATA = 0x02;
+const CMD_END = 0x03;
+const CHUNK = 256;
+
+let port = null;
+let writer = null;
+let reader = null;
+let rxBuf = "";
+let waiters = [];
+let busy = false;
+
+/* ---------- CRC32：与单片机 CRC32_Calc 完全一致 ---------- */
+let CRCTAB = null;
+function crcTable() {
+  if (CRCTAB) return CRCTAB;
+  CRCTAB = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+    CRCTAB[n] = c >>> 0;
+  }
+  return CRCTAB;
+}
+function crc32(bytes) {
+  const t = crcTable();
+  let c = 0xFFFFFFFF;
+  for (let i = 0; i < bytes.length; i++) c = t[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+
+/* ---------- 打包：与上位机 Python 版、boot 端严格对称 ---------- */
+function buildFrame(cmd, data) {
+  data = data || new Uint8Array(0);
+  const len = data.length;
+  const body = new Uint8Array(5 + len);
+  body[0] = MAGIC[0];
+  body[1] = MAGIC[1];
+  body[2] = cmd;
+  body[3] = len & 0xFF;          // 长度低字节在前（小端）
+  body[4] = (len >> 8) & 0xFF;
+  body.set(data, 5);
+
+  const crc = crc32(body);
+  const frame = new Uint8Array(body.length + 4);
+  frame.set(body, 0);
+  frame[body.length]     = crc & 0xFF;
+  frame[body.length + 1] = (crc >>> 8) & 0xFF;
+  frame[body.length + 2] = (crc >>> 16) & 0xFF;
+  frame[body.length + 3] = (crc >>> 24) & 0xFF;
+  return frame;
+}
+
+/* ---------- 读串口：把字节流切成一行一行，交给等待者 ---------- */
+async function readLoop() {
+  const dec = new TextDecoder();
+  while (port && port.readable) {
+    reader = port.readable.getReader();
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        rxBuf += dec.decode(value, { stream: true });
+        let idx;
+        while ((idx = rxBuf.indexOf("\n")) >= 0) {
+          const line = rxBuf.slice(0, idx).replace(/\r/g, "").trim();
+          rxBuf = rxBuf.slice(idx + 1);
+          const w = waiters.shift();
+          if (w && !w.done) {
+            w.done = true;
+            clearTimeout(w.timer);
+            w.resolve(line);
+          }
+        }
+      }
+    } catch (e) {
+      /* 断开或取消读时正常会抛，忽略 */
+    } finally {
+      try { reader.releaseLock(); } catch (e) {}
+      reader = null;
+    }
+    if (!port) break;
+  }
+}
+
+/* ---------- 等一行回复，超时返回空串 ---------- */
+function waitLine(timeout) {
+  return new Promise(resolve => {
+    const w = { done: false, resolve: resolve, timer: null };
+    w.timer = setTimeout(() => {
+      if (w.done) return;
+      w.done = true;
+      const i = waiters.indexOf(w);
+      if (i >= 0) waiters.splice(i, 1);
+      resolve("");
+    }, timeout);
+    waiters.push(w);
+  });
+}
+
+/* ---------- 发一帧并等回复 ---------- */
+async function sendFrame(frame, timeout) {
+  rxBuf = "";                                  // 丢掉上一轮的残留字节
+  waiters = waiters.filter(w => !w.done);      // 只保留还在等的
+  await writer.write(frame);
+  return waitLine(timeout || 1000);
+}
+
+/* ---------- 界面 ---------- */
+const $ = id => document.getElementById(id);
+
+function log(msg, cls) {
+  const el = $("log");
+  const t = new Date().toLocaleTimeString("zh-CN", { hour12: false });
+  const span = document.createElement("span");
+  span.className = cls || "";
+  span.textContent = "[" + t + "] " + msg + "\n";
+  el.appendChild(span);
+  el.scrollTop = el.scrollHeight;
+}
+
+function setConn(on, text) {
+  $("dot").className = "dot" + (on ? " on" : "");
+  $("connState").textContent = text;
+  $("btnConnect").disabled = on || busy;
+  $("btnClose").disabled = !on;
+  $("btnDiag").disabled = !on || busy;
+  $("btnUpgrade").disabled = !on || busy || !$("fileBin").files.length;
+}
+
+async function connect() {
+  if (!navigator.serial) {
+    log("这个浏览器不支持串口。请用 Chrome 或 Edge 打开本页面。", "line-bad");
+    return;
+  }
+  try {
+    port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 115200 });
+    writer = port.writable.getWriter();
+    readLoop();
+    setConn(true, "已连接（115200）");
+    log("串口已打开，波特率 115200", "line-ok");
+  } catch (e) {
+    port = null;
+    log("打开失败：" + e.message, "line-bad");
+  }
+}
+
+async function disconnect() {
+  try {
+    if (reader) await reader.cancel();
+    if (writer) { writer.releaseLock(); writer = null; }
+    if (port) { await port.close(); port = null; }
+    setConn(false, "未连接");
+    log("已断开", "line-dim");
+  } catch (e) {
+    log("断开时出错：" + e.message, "line-bad");
+  }
+}
+
+/* ---------- 诊断：4 组用例 ---------- */
+function makeCase(name, frame, expect) {
+  return { name: name, frame: frame, expect: expect };
+}
+
+async function runDiag() {
+  busy = true;
+  setConn(true, "已连接（115200）");
+  $("diagResult").innerHTML = "";
+  log("开始诊断，共 4 组用例", "line-dim");
+
+  const text = new TextEncoder().encode("hello");
+  const cases = [
+    makeCase("1 正常帧 hello",              buildFrame(CMD_DATA, text), "OK"),
+    makeCase("2 数据改坏 hello→HELLO",      (() => {
+      const f = buildFrame(CMD_DATA, text);
+      f[5] = 0x48;                          // 把 h 改成 H，帧尾 CRC 不动
+      return f;
+    })(), "CRC FAIL"),
+    makeCase("3 前面塞垃圾字节再发",        (() => {
+      const junk = new Uint8Array([0x00, 0xFF, 0x13, 0x55, 0x55]);
+      const f = buildFrame(CMD_DATA, text);
+      const out = new Uint8Array(junk.length + f.length);
+      out.set(junk, 0); out.set(f, junk.length);
+      return out;
+    })(), "OK"),
+    makeCase("4 256 字节满帧",              (() => {
+      const d = new Uint8Array(256);
+      for (let i = 0; i < 256; i++) d[i] = i;
+      return buildFrame(CMD_DATA, d);
+    })(), "OK"),
+  ];
+
+  let pass = 0;
+  for (const c of cases) {
+    const reply = await sendFrame(c.frame, 1500);
+    const ok = reply === c.expect;
+    if (ok) pass++;
+    const div = document.createElement("div");
+    div.className = "case " + (ok ? "pass" : "fail");
+    div.innerHTML = "<span>" + c.name + "</span><span>" +
+      (ok ? "PASS　收到 " : "FAIL　期望 " + c.expect + "，收到 ") +
+      (reply === "" ? "（超时无回复）" : reply) + "</span>";
+    $("diagResult").appendChild(div);
+    log(c.name + " → " + (reply === "" ? "超时" : reply), ok ? "line-ok" : "line-bad");
+  }
+
+  log("诊断结束：通过 " + pass + " / " + cases.length, pass === cases.length ? "line-ok" : "line-bad");
+  busy = false;
+  setConn(true, "已连接（115200）");
+}
+
+/* ---------- 升级 ---------- */
+async function upgrade() {
+  const file = $("fileBin").files[0];
+  if (!file) return;
+  const buf = new Uint8Array(await file.arrayBuffer());
+  const total = Math.ceil(buf.length / CHUNK);
+
+  busy = true;
+  setConn(true, "已连接（115200）");
+  $("bar").style.width = "0%";
+  log("开始发送 " + file.name + "：" + buf.length + " 字节，切 " + total + " 帧", "line-dim");
+
+  const t0 = performance.now();
+  let resent = 0;
+
+  for (let i = 0; i < total; i++) {
+    const chunk = buf.subarray(i * CHUNK, (i + 1) * CHUNK);
+    const frame = buildFrame(CMD_DATA, chunk);
+    let done = false;
+
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const reply = await sendFrame(frame, 1000);
+      if (reply === "OK") { done = true; break; }
+      resent++;
+      log("第 " + (i + 1) + " 帧第 " + attempt + " 次未通过（" +
+          (reply === "" ? "超时" : reply) + "），重发", "line-bad");
+    }
+
+    if (!done) {
+      log("第 " + (i + 1) + " 帧 3 次都失败，中止。板子停在 boot，可重新点开始。", "line-bad");
+      busy = false;
+      setConn(true, "已连接（115200）");
+      return;
+    }
+
+    const pct = (i + 1) / total * 100;
+    $("bar").style.width = pct.toFixed(1) + "%";
+    $("progressText").textContent = "已确认 " + (i + 1) + " / " + total + " 帧";
+
+    if ((i + 1) % 8 === 0 || i + 1 === total) {
+      log("进度 " + (i + 1) + "/" + total, "line-dim");
+    }
+  }
+
+  const dt = (performance.now() - t0) / 1000;
+  const kbs = buf.length / dt / 1024;
+  $("progressText").textContent = "完成：共 " + total + " 帧，重发 " + resent +
+    " 次，用时 " + dt.toFixed(2) + " 秒，约 " + kbs.toFixed(1) + " KB/s";
+  log("传输完成，链路通过（尚未写 Flash）", "line-ok");
+  busy = false;
+  setConn(true, "已连接（115200）");
+}
+
+/* ---------- 事件绑定 ---------- */
+$("btnConnect").addEventListener("click", connect);
+$("btnClose").addEventListener("click", disconnect);
+$("btnDiag").addEventListener("click", () => { if (!busy) runDiag(); });
+$("btnUpgrade").addEventListener("click", () => { if (!busy) upgrade(); });
+
+$("fileBin").addEventListener("change", () => {
+  const f = $("fileBin").files[0];
+  if (!f) {
+    $("fileInfo").textContent = "未选择文件";
+  } else {
+    const frames = Math.ceil(f.size / CHUNK);
+    $("fileInfo").textContent = f.name + "　" + f.size + " 字节　→ " + frames + " 帧";
+  }
+  setConn(!!port, port ? "已连接（115200）" : "未连接");
+});
+
+setConn(false, "未连接");
+log("就绪。先连串口，再跑诊断。", "line-dim");
+</script>
+</body>
+</html>
