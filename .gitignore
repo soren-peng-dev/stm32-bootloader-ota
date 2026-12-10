@@ -1,0 +1,32 @@
+# ---- 只跟踪项目二的两个工程，text 下其余学习工程不入库 ----
+/*
+!/N15_BOOT/
+!/N15_APP/
+!/.gitignore
+
+# ---- Keil 编译输出（每次编译都变，进仓库会污染历史）----
+N15_BOOT/MDK-ARM/N15_BOOT/
+N15_APP/MDK-ARM/N15_APP/
+
+# ---- Keil 窗口布局（记录本机屏幕位置，换机器就变）----
+*.uvguix.*
+
+# ---- Keil 调试会话配置（.uvprojx 是工程结构必须留，.uvoptx 是本机调试状态）----
+*.uvoptx
+*/MDK-ARM/DebugConfig/
+
+# ---- CubeMX 缓存 ----
+.mxproject
+
+# ---- 编译中间文件 ----
+*.o
+*.d
+*.dep
+*.axf
+*.map
+*.hex
+*.lst
+*.lnp
+*.log
+*.bak
+*.bak_*
