@@ -36,6 +36,8 @@
 /* USER CODE BEGIN PD */
 #define APP_ADDR  0x08010000U
 #define FRAME_BUF_SIZE  512U   /* 传送带长度（字节）。一帧最大 265，512 能装下将近两帧 */
+#define FRAME_MAX  265U   /* 一帧最大：5 字节头 + 256 数据 + 4 校验 */
+
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -50,6 +52,11 @@ extern USBD_HandleTypeDef hUsbDeviceFS;   /* USB 设备句柄（定义在 usb_de
 static uint8_t           rxRing[FRAME_BUF_SIZE];  /* 传送带本体：存收到的原始字节 */
 static volatile uint16_t rxHead = 0;              /* 写指针：中断往这里放，放完往后挪一格 */
 static volatile uint16_t rxTail = 0;              /* 读指针：主循环从这里取，取完往后挪一格 */
+static uint8_t  frameBuf[FRAME_MAX];   /* 攒一整帧的地方，按字节顺序排好 */
+static uint16_t frameLen   = 0;        /* 已经攒了几个字节 */
+static uint16_t frameNeed  = 0;        /* 这一帧总共该有几个字节（读了长度字段才知道） */
+static uint16_t frameData  = 0;        /* 数据段占几个字节 */
+static uint8_t  parseState = 0;        /* 0 = 找 55；1 = 等 AA；2 = 正在收 */
 
 /* USER CODE END PV */
 
@@ -58,6 +65,8 @@ void SystemClock_Config(void);
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
+static uint8_t Ring_Pop(uint8_t *out);
+static void    Frame_Parse(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
@@ -119,17 +128,12 @@ int main(void)
   HAL_GPIO_WritePin(GPIOC, GPIO_PIN_13, GPIO_PIN_RESET);      /* 常亮 = 停在 boot，等上位机 */
 
   idle = 0;
-  while (idle < 50 && g_boot_jump_req == 0)                   /* 50 × 100 ms = 5 s */
+  while (idle < 5000 && g_boot_jump_req == 0)   /* 5000 × 1 ms = 5 秒 */
   {
-    if (hUsbDeviceFS.dev_state == USBD_STATE_CONFIGURED)
-    {
-      idle = 0;              /* 主机在线（已枚举）：清零，只要线还插着就一直等下去 */
-    }
-    else
-    {
-      idle++;                /* 主机不在线：开始倒数 */
-    }
-    HAL_Delay(100);
+    if (hUsbDeviceFS.dev_state == USBD_STATE_CONFIGURED) { idle = 0; }
+    else { idle++; }
+    Frame_Parse();      /* ← 新增：每轮抓一把缓冲里的字节解析 */
+    HAL_Delay(1);       /* ← 从 100 ms 改成 1 ms */
   }
 
   {                          /* 单独一块：变量声明放块首，不和上面的语句混在一起 */
@@ -273,6 +277,89 @@ uint32_t CRC32_Calc(const uint8_t *p, uint32_t n)
   }
 
   return ~crc;                    /* 最后取反输出。也是标准规定，少一步结果全错 */
+}
+
+/**
+  * @brief  从环形缓冲取出一个字节（和 Boot_PushBytes 配对的"取"）
+  * @param  out  取到的字节存到这个地址
+  * @retval 1 = 取到了；0 = 缓冲是空的
+  */
+static uint8_t Ring_Pop(uint8_t *out)
+{
+  if (rxTail == rxHead) { return 0U; }   /* 读写指针撞一起 = 空的，没东西可取 */
+
+  *out = rxRing[rxTail];                 /* 把读指针那一格交出去 */
+  rxTail++;                              /* 读指针往前走一格 */
+  if (rxTail >= FRAME_BUF_SIZE) { rxTail = 0; }   /* 到头绕回，和写那边对称 */
+
+  return 1U;
+}
+
+/**
+  * @brief  把缓冲里的字节逐个喂进状态机，攒够一帧就校验并回包
+  * @note   在主循环里反复调用，有多少字节就处理多少，没有就立刻返回
+  */
+static void Frame_Parse(void)
+{
+  uint8_t  b;                 /* 当前这个字节 */
+  uint32_t crcRecv, crcCalc;  /* 收到的指纹 / 自己算的指纹 */
+
+  while (Ring_Pop(&b) != 0U)   /* 只要还能取到字节就继续 */
+  {
+    /* ---------- 状态 0：找帧头第一个字节 0x55 ---------- */
+    if (parseState == 0U)
+    {
+      if (b == 0x55U) { frameBuf[0] = b; frameLen = 1; parseState = 1; }
+      continue;                /* 这个字节处理完了，取下一个 */
+    }
+
+    /* ---------- 状态 1：等第二个字节 0xAA ---------- */
+    if (parseState == 1U)
+    {
+      if (b == 0xAAU)      { frameBuf[1] = b; frameLen = 2; parseState = 2; }
+      else if (b == 0x55U) { frameLen = 1; }   /* 又来一个 55，当作新的开头 */
+      else                 { frameLen = 0; parseState = 0; }   /* 不是，前功尽弃 */
+      continue;
+    }
+
+    /* ---------- 状态 2：往 frameBuf 里累加，直到够长 ---------- */
+    if (frameLen < FRAME_MAX) { frameBuf[frameLen] = b; }   /* 防越界 */
+    frameLen++;
+
+    if (frameLen == 5U)        /* 头 5 字节齐了：55 AA 指令 长度低 长度高 */
+    {
+      frameData = (uint16_t)frameBuf[3] | ((uint16_t)frameBuf[4] << 8);   /* 小端拼出长度 */
+      if (frameData > 256U)    /* 长度离谱，这帧作废，重新找头 */
+      {
+        frameLen = 0; frameNeed = 0; parseState = 0;
+        continue;
+      }
+      frameNeed = (uint16_t)(5U + frameData + 4U);   /* 整帧 = 头 + 数据 + 4 字节校验 */
+    }
+
+    if (frameNeed != 0U && frameLen >= frameNeed)     /* 收满了 */
+    {
+      /* 取出帧尾那 4 字节，按小端拼成 32 位数 */
+      crcRecv = ((uint32_t)frameBuf[5U + frameData])
+              | ((uint32_t)frameBuf[6U + frameData] << 8)
+              | ((uint32_t)frameBuf[7U + frameData] << 16)
+              | ((uint32_t)frameBuf[8U + frameData] << 24);
+
+      /* 自己重算：范围是"头 + 数据"，不含帧尾那 4 字节 */
+      crcCalc = CRC32_Calc(frameBuf, (uint32_t)(5U + frameData));
+
+      if (crcRecv == crcCalc)
+      {
+        CDC_Transmit_FS((uint8_t *)"OK\r\n", 4U);
+      }
+      else
+      {
+        CDC_Transmit_FS((uint8_t *)"CRC FAIL\r\n", 10U);
+      }
+
+      frameLen = 0; frameNeed = 0; frameData = 0; parseState = 0;   /* 复位，准备下一帧 */
+    }
+  }
 }
 
 /* USER CODE END 4 */

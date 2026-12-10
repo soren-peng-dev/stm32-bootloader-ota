@@ -263,15 +263,15 @@ static int8_t CDC_Control_FS(uint8_t cmd, uint8_t* pbuf, uint16_t length)
 static int8_t CDC_Receive_FS(uint8_t* Buf, uint32_t *Len)
 {
   /* USER CODE BEGIN 6 */
-  uint32_t k;                             /* 用来逐字节拷贝的计数 */
-
   g_boot_rx_cnt++;                        /* 记一笔：上位机确实发东西来了 */
-  if (Buf[0] == 'J') { g_boot_jump_req = 1; }   /* 收到字符 J：请求离开升级模式 */
-  Boot_PushBytes(Buf, *Len); 
-  /* 先把收到的字节抄进发送缓冲，避免回显途中被下一个包盖掉 */
-  if (*Len > 64U) { *Len = 64U; }
-  for (k = 0; k < *Len; k++) { UserTxBufferFS[k] = Buf[k]; }
-  CDC_Transmit_FS(UserTxBufferFS, (uint16_t)*Len);   /* 原样退回，证明链路通 */
+
+  if (Buf[0] == 'J')                      /* 收到字符 J：请求离开升级模式 */
+  {
+    g_boot_jump_req = 1;
+    CDC_Transmit_FS((uint8_t *)"J", 1U);  /* 只有 J 回一个字符，方便手工确认；帧数据不回显，避免抢 IN 端点 */
+  }
+
+  Boot_PushBytes(Buf, *Len);              /* 整包丢进环形缓冲，解析交给主循环 */
 
   /* 重新武装 OUT 端点：不武装，主机下一次写就会一直堵着（LLCOM 表现为点击发送卡死） */
   USBD_CDC_SetRxBuffer(&hUsbDeviceFS, Buf);

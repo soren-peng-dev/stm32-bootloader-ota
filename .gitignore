@@ -2,7 +2,12 @@
 /*
 !/N15_BOOT/
 !/N15_APP/
+!/tools/
 !/.gitignore
+
+# ---- 上位机工具目录：只收脚本，不收测试数据和缓存 ----
+/tools/*.bin
+/tools/__pycache__/
 
 # ---- Keil 编译输出（每次编译都变，进仓库会污染历史）----
 N15_BOOT/MDK-ARM/N15_BOOT/
