@@ -522,7 +522,7 @@ $("btnClose").addEventListener("click", disconnect);
 /* ---------- 读状态：把 Flash 里的 4 个数字 + 回滚诊断的 3 个数字拿回来看 ---------- */
 const RB_TEXT = {
   0: "没进回滚（Boot_TryRollback 压根没被调用，或 RAM 被复位过）",
-  1: "App 暗号读出来是好的，回滚自己跳过了（和 FL 显示矛盾，说明读的地方不一致）",
+  1: "App 暗号有效，回滚按正常路径直接跳过（没坏的时候就是这个样子，正常）",
   2: "备份暗号无效或大小不合理，不敢回滚",
   3: "擦除 App 区失败（扇区 4/5 没擦成）",
   4: "往 App 区拷字节失败（拷到一半停下了）",
@@ -569,12 +569,15 @@ async function readStatus() {
       fl === "A5A5A5A5" ? "line-ok" : "line-bad");
   log("备份暗号 BK=" + bk + (bk === "5A5A5A5A" ? "  → 备份有效" : "  → 备份无效"),
       bk === "5A5A5A5A" ? "line-ok" : "line-bad");
-  log("备份大小 BS=" + bs + (bsNum > 0 && bsNum < 131064 ? "（" + bsNum + " 字节，合理）" : "（不合理）"),
-      bsNum > 0 && bsNum < 131064 ? "line-ok" : "line-bad");
+  log("备份大小 BS=" + bs + (bsNum > 0 && bsNum < 131064 ? "（" + bsNum + " 字节，合理）" :
+      (bk === "5A5A5A5A" ? "（不合理）" : "（备份还没做过，空着正常）")),
+      bsNum > 0 && bsNum < 131064 ? "line-ok" : (bk === "5A5A5A5A" ? "line-bad" : "line-dim"));
 
   const rbNum = parseInt(rb, 16);
+  /* RB=1 且 FL 有效 = 正常路径（没坏，回滚就该跳过）；其余只有 6 算救回来 */
+  const rbOk = (rbNum === 6) || (rbNum === 1 && fl === "A5A5A5A5");
   log("回滚走到哪一步 RB=" + rbNum + "  → " + (RB_TEXT[rbNum] || "未知"),
-      rbNum === 6 ? "line-ok" : "line-bad");
+      rbOk ? "line-ok" : "line-bad");
   if (rbNum === 4) {
     log("拷字节失败位置 RW=" + parseInt(rw, 16) + "（从 App 区起点算第几个字节）", "line-bad");
   }
