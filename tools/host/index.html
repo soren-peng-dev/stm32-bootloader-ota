@@ -396,6 +396,28 @@ async function runDiag() {
 async function simulateCut() {
   busy = true;
   setConn(true, "已连接（115200）");
+
+  /* 动手前先查一次：备份只有在「App 暗号有效」时才做得出来。
+     App 已经无效时点这个按钮，START 会先把扇区 6 擦掉，等于把唯一的退路也毁了 */
+  const st = await sendFrame(buildFrame(CMD_STATUS), 3000);
+  const p = st ? st.trim().split(/\s+/) : [];
+  if (p.length < 7) {
+    busy = false;
+    setConn(true, "已连接（115200）");
+    log("查状态失败（" + (st === "" ? "超时" : st === "ERR" ? "串口已断开" : JSON.stringify(st)) +
+        "）：板子可能已经跑到 App 里了。按复位键，等灯常亮，重连后再试。", "line-bad");
+    return;
+  }
+  if (p[0] !== "A5A5A5A5") {
+    busy = false;
+    setConn(true, "已连接（115200）");
+    log("先别点：App 区暗号是 " + p[0] + "（无效），板子上没有可备份的旧程序。", "line-bad");
+    log("这时候发开始帧，只会把扇区 6 的备份擦掉，什么也备不回来——退路就彻底没了。", "line-bad");
+    log("正确顺序：先在下面「升级」区选 N15_APP.bin → 开始升级，把 App 恢复（FL 变回 A5A5A5A5），再来点这个按钮。", "line-ok");
+    $("progressText").textContent = "已拦下：App 无效，做不出备份";
+    return;
+  }
+
   log("模拟断电：只发开始帧，擦掉 App 区，随后不发数据、也不发结束帧", "line-dim");
   $("progressText").textContent = "正在擦除（模拟断电）…";
 
