@@ -275,7 +275,11 @@ function waitLine(timeout) {
 async function sendFrame(frame, timeout) {
   rxBuf = "";                                  // 丢掉上一轮的残留字节
   waiters = waiters.filter(w => !w.done);      // 只保留还在等的
-  await writer.write(frame);
+  try {
+    await writer.write(frame);
+  } catch (e) {
+    return "ERR";                              // 串口已断：返回标记，别让异常把界面卡死
+  }
   return waitLine(timeout || 1000);
 }
 
@@ -403,11 +407,13 @@ async function upgrade() {
   $("progressText").textContent = "正在擦除 Flash…";
   const startReply = await sendFrame(buildFrame(CMD_START), 15000);
   if (startReply !== "OK") {
-    log("开始帧失败（" + (startReply === "" ? "超时，可能是擦除期间 USB 掉线" : startReply) +
-        "），已中止。板子仍在 boot，可重新点开始。", "line-bad");
+    const why = startReply === ""  ? "超时（擦除期间 CPU 停摆，USB 最容易在这时掉线）"
+              : startReply === "ERR" ? "串口已断开（USB 掉线）"
+              : startReply;
+    log("开始帧失败：" + why + "。板子仍在 boot，重新连接后可再点开始。", "line-bad");
     $("progressText").textContent = "擦除失败，已中止";
     busy = false;
-    setConn(true, "已连接（115200）");
+    setConn(false, "已断开");
     return;
   }
   log("擦除完成", "line-ok");

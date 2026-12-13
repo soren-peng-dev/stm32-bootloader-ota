@@ -150,7 +150,12 @@ int main(void)
     uint32_t app_pc = *(volatile uint32_t *)(APP_ADDR + 4U);   /* 第 2 个字 = 复位入口 */
     void   (*app_entry)(void);                                 /* 函数指针：要跳过去的那个函数 */
 
-    if (app_sp >= 0x20000000U && app_sp <= 0x20020000U)        /* 栈顶必须落在 RAM 内 */
+    /* 给 USB 留点时间把最后那个 OK 发出去。不等的话，上位机会以为结束帧丢了 */
+    HAL_Delay(200);
+
+    if (app_sp >= 0x20000000U && app_sp <= 0x20020000U &&        /* ① 栈顶必须落在 RAM 内 */
+        app_pc >= APP_ADDR && app_pc < (APP_ADDR + APP_SIZE))    /* ② 复位入口必须落在 App 区 */
+                                                               /* 两条都过才算"有可用程序"，否则快闪 */
     {
       /* ① 先把 USB 彻底关掉。不关的话，主机那头看到的口还"活着"，
             但已经没人处理它的中断了 —— 表现就是 LLCOM 点发送直接卡死 */
@@ -456,6 +461,7 @@ static void Frame_Parse(void)
 
           case CMD_END:                           /* 发完了 */
             fw_stage = 0;                         /* 回到空闲，允许下一轮升级 */
+            g_boot_jump_req = 1;                  /* 收完就跳，不用再按复位 */
             break;
 
           default:                                /* 不认识的指令：不理，但仍然回 OK */

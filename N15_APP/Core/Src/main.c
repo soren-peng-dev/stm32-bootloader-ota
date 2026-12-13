@@ -98,10 +98,15 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-	HAL_GPIO_WritePin(GPIOC, GPIO_PIN_13, GPIO_PIN_RESET);   /* 低电平 = 灯亮 */
-    HAL_Delay(100);                                          /* 亮 100 ms */
-    HAL_GPIO_WritePin(GPIOC, GPIO_PIN_13, GPIO_PIN_SET);     /* 高电平 = 灯灭 */
-    HAL_Delay(900);                                          /* 灭 900 ms，周期 1 s */
+	uint8_t n;
+	for (n = 0; n < 3; n++)                                    /* 连闪 3 下 —— 这就是"新版固件"的标记 */
+	{
+	  HAL_GPIO_WritePin(GPIOC, GPIO_PIN_13, GPIO_PIN_RESET);   /* 低电平 = 灯亮 */
+	  HAL_Delay(100);                                          /* 亮 100 ms */
+	  HAL_GPIO_WritePin(GPIOC, GPIO_PIN_13, GPIO_PIN_SET);     /* 高电平 = 灯灭 */
+	  HAL_Delay(150);                                          /* 灭 150 ms */
+	}
+	HAL_Delay(1000);                                           /* 长停 1 s，整个周期约 1.75 s */
   }
   /* USER CODE END 3 */
 }
