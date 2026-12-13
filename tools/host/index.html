@@ -139,6 +139,7 @@
     <h2>诊断</h2>
     <p class="hint">发 4 组用例，确认帧协议在真机上对得上，全 PASS 才算过。用 <code>0x00</code> 探针指令，<b>不擦不写 Flash</b>，随时可跑。</p>
     <button id="btnDiag" disabled>跑 4 组用例</button>
+    <button id="btnCut" disabled>模拟断电（只擦不写）</button>
     <div id="diagResult" style="margin-top:10px"></div>
   </div>
 
@@ -302,6 +303,7 @@ function setConn(on, text) {
   $("btnConnect").disabled = on || busy;
   $("btnClose").disabled = !on;
   $("btnDiag").disabled = !on || busy;
+  $("btnCut").disabled = !on || busy;
   $("btnUpgrade").disabled = !on || busy || !$("fileBin").files.length;
 }
 
@@ -387,6 +389,26 @@ async function runDiag() {
   setConn(true, "已连接（115200）");
 }
 
+/* ---------- 模拟断电：只擦不写 ---------- */
+async function simulateCut() {
+  busy = true;
+  setConn(true, "已连接（115200）");
+  log("模拟断电：只发开始帧，擦掉 App 区，随后不发数据、也不发结束帧", "line-dim");
+  $("progressText").textContent = "正在擦除（模拟断电）…";
+
+  const r = await sendFrame(buildFrame(CMD_START), 15000);
+  busy = false;
+  setConn(true, "已连接（115200）");
+
+  if (r === "OK") {
+    log("App 区已擦空、暗号没写。现在按板子复位键：应该灯常亮、不跳 App。", "line-ok");
+    $("progressText").textContent = "已模拟断电：App 区空 + 无暗号";
+  } else {
+    log("开始帧失败：" + (r === "" ? "超时" : r === "ERR" ? "串口已断开" : r), "line-bad");
+    $("progressText").textContent = "模拟失败，什么都没改";
+  }
+}
+
 /* ---------- 升级 ---------- */
 async function upgrade() {
   const file = $("fileBin").files[0];
@@ -468,6 +490,7 @@ async function upgrade() {
 $("btnConnect").addEventListener("click", connect);
 $("btnClose").addEventListener("click", disconnect);
 $("btnDiag").addEventListener("click", () => { if (!busy) runDiag(); });
+$("btnCut").addEventListener("click", () => { if (!busy) simulateCut(); });
 $("btnUpgrade").addEventListener("click", () => { if (!busy) upgrade(); });
 
 $("fileBin").addEventListener("change", () => {

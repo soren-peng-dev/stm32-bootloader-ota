@@ -42,6 +42,9 @@
 #define CMD_DATA   0x02U    /* 上位机说：这 256 字节写进 Flash */
 #define CMD_END    0x03U    /* 上位机说：发完了 */
 #define APP_SIZE   0x30000U   /* App 区大小 = 192 KB，写超过这个界限就拒绝 */
+#define FLAG_ADDR   0x0803FF00U   /* 暗号落点：App 区最后一页的开头（在扇区 5 里） */
+#define FLAG_OK     0xA5A5A5A5U   /* 暗号内容。这个数没有含义，只要"写进去了"就代表升级走完了 */
+#define APP_LIMIT   0x2FF00U      /* 固件能用的最大长度 = 192KB - 256，留出最后一页给暗号 */
 
 /* USER CODE END PD */
 
@@ -76,7 +79,7 @@ static uint8_t Flash_WriteApp(uint32_t addr, const uint8_t *p, uint32_t n);
 /* USER CODE END PFP */
 static uint8_t Ring_Pop(uint8_t *out);
 static void    Frame_Parse(void);
-
+static uint8_t Flash_WriteFlag(void );
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 static const uint8_t crcTest[9] = {'1','2','3','4','5','6','7','8','9'};   /* 标准测试串 */
@@ -148,13 +151,18 @@ int main(void)
   {                          /* 单独一块：变量声明放块首，不和上面的语句混在一起 */
     uint32_t app_sp = *(volatile uint32_t *)(APP_ADDR);        /* 第 1 个字 = 栈顶 */
     uint32_t app_pc = *(volatile uint32_t *)(APP_ADDR + 4U);   /* 第 2 个字 = 复位入口 */
-    void   (*app_entry)(void);                                 /* 函数指针：要跳过去的那个函数 */
+    void   (*app_entry)(void);  	  /* 函数指针：要跳过去的那个函数 */
+	  
+	uint32_t flag = *(volatile uint32_t *)FLAG_ADDR;           /* 读暗号 */
+
 
     /* 给 USB 留点时间把最后那个 OK 发出去。不等的话，上位机会以为结束帧丢了 */
     HAL_Delay(200);
 
-    if (app_sp >= 0x20000000U && app_sp <= 0x20020000U &&        /* ① 栈顶必须落在 RAM 内 */
-        app_pc >= APP_ADDR && app_pc < (APP_ADDR + APP_SIZE))    /* ② 复位入口必须落在 App 区 */
+    if (app_sp >= 0x20000000U && app_sp <= 0x20020000U &&        /* ① 栈顶落在 RAM 内 */
+        app_pc >= APP_ADDR && app_pc < (APP_ADDR + APP_SIZE) &&   /* ② 复位入口落在 App 区 */
+        flag   == FLAG_OK)                                       /* ③ 暗号对得上 = 上次真走完了 */
+
                                                                /* 两条都过才算"有可用程序"，否则快闪 */
     {
       /* ① 先把 USB 彻底关掉。不关的话，主机那头看到的口还"活着"，
@@ -353,6 +361,33 @@ static uint8_t Flash_WriteApp(uint32_t addr, const uint8_t *p, uint32_t n)
 
 
 /**
+  * @brief  把"升级完成"暗号写进 App 区最后一页
+  * @note   只能在收到 END 时调。这页在 START 时已被擦成 0xFF，直接写即可
+  * @retval 1 = 成功；0 = 失败
+  */
+static uint8_t Flash_WriteFlag(void)
+{
+  HAL_FLASH_Unlock();                    /* 解锁才允许编程 */
+
+  /* 清掉可能残留的错误标志，否则上次的旧错误会让这次直接失败 */
+  __HAL_FLASH_CLEAR_FLAG(FLASH_FLAG_EOP   | FLASH_FLAG_OPERR  |
+                         FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
+                         FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
+
+  /* 一次写 4 字节（WORD）。地址 0x0803FF00 是 4 的整数倍，满足对齐要求 */
+  if (HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, FLAG_ADDR, (uint64_t)FLAG_OK) != HAL_OK)
+  {
+    HAL_FLASH_Lock();                    /* 失败也要上锁，别把 Flash 一直敞着 */
+    return 0U;
+  }
+
+  HAL_FLASH_Lock();
+  return 1U;
+}
+
+
+
+/**
   * @brief  从环形缓冲取出一个字节（和 Boot_PushBytes 配对的"取"）
   * @param  out  取到的字节存到这个地址
   * @retval 1 = 取到了；0 = 缓冲是空的
@@ -444,7 +479,8 @@ static void Frame_Parse(void)
             {
               ok = 0U;
             }
-            else if ((write_addr + frameData) > (APP_ADDR + APP_SIZE))   /* 越界保护 */
+            else if ((write_addr + frameData) > (APP_ADDR + APP_LIMIT))   /* 越界保护 */
+
             {
               ok = 0U;                            /* 写到 App 区外面了，拒绝 */
             }
@@ -461,8 +497,10 @@ static void Frame_Parse(void)
 
           case CMD_END:                           /* 发完了 */
             fw_stage = 0;                         /* 回到空闲，允许下一轮升级 */
-            g_boot_jump_req = 1;                  /* 收完就跳，不用再按复位 */
+            ok = Flash_WriteFlag();               /* 写暗号：只有这一步成功，才敢跳 */
+            if (ok != 0U) { g_boot_jump_req = 1; }
             break;
+
 
           default:                                /* 不认识的指令：不理，但仍然回 OK */
             break;
