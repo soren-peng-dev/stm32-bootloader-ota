@@ -50,6 +50,7 @@
 #define BACKUP_OK        0x5A5A5A5AU   /* 备份区自己的暗号：备份拷完了才写 */
 #define BACKUP_SIZE_ADDR 0x08040004U   /* 备份区第二格：这份备份有多大 */
 #define BACKUP_DATA      0x08040008U   /* 备份内容从这里开始 */
+#define BACKUP_MAX  0x1FFF8U   /* 备份区能装多少固件 = 128KB - 8 字节头部 */
 
 /* USER CODE END PD */
 
@@ -79,13 +80,13 @@ static uint32_t fw_size = 0;   /* 本次升级累计写入了多少字节；END 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
 /* USER CODE BEGIN PFP */
-static uint8_t Flash_EraseApp(void);
+static uint8_t Flash_EraseSectors(uint32_t sector, uint32_t count);
 static uint8_t Flash_WriteApp(uint32_t addr, const uint8_t *p, uint32_t n);
-
-/* USER CODE END PFP */
+static uint8_t Flash_BackupApp(void);  
 static uint8_t Ring_Pop(uint8_t *out);
 static void    Frame_Parse(void);
 static uint8_t Flash_WriteFlag(void );
+/* USER CODE END PFP */
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 static const uint8_t crcTest[9] = {'1','2','3','4','5','6','7','8','9'};   /* 标准测试串 */
@@ -306,37 +307,94 @@ uint32_t CRC32_Calc(const uint8_t *p, uint32_t n)
 
   return ~crc;                    /* 最后取反输出。也是标准规定，少一步结果全错 */
 }
-
 /**
-  * @brief  擦除 App 区（扇区 4 和 5，共 192 KB）
-  * @note   擦完这两片区域全是 0xFF，之后才能往里写
+  * @brief  擦除指定扇区（连续 count 个）
+  * @param  sector  起始扇区号，例如 FLASH_SECTOR_4
+  * @param  count   连着擦几个
   * @retval 1 = 成功；0 = 失败
   */
-static uint8_t Flash_EraseApp(void)
+static uint8_t Flash_EraseSectors(uint32_t sector, uint32_t count)
 {
-  FLASH_EraseInitTypeDef er;      /* 擦除参数结构体，下面逐项填 */
-  uint32_t sector_err = 0;        /* 出错时内核会填"是哪个扇区出的问题" */
+  FLASH_EraseInitTypeDef er;
+  uint32_t sector_err = 0;
   HAL_StatusTypeDef st;
 
-  er.TypeErase    = FLASH_TYPEERASE_SECTORS;   /* 按"扇区"擦，不是按页、不是整片 */
-  er.VoltageRange = FLASH_VOLTAGE_RANGE_3;     /* 供电 2.7~3.6V，用 32 位并行度写 */
-  er.Banks        = FLASH_BANK_1;              /* F411 只有一个 bank，填了也被忽略 */
-  er.Sector       = FLASH_SECTOR_4;            /* 从扇区 4 开始 —— 地址 0x08010000 */
-  er.NbSectors    = 2U;                        /* 连着擦 2 个：扇区 4 和扇区 5 */
+  er.TypeErase    = FLASH_TYPEERASE_SECTORS;
+  er.VoltageRange = FLASH_VOLTAGE_RANGE_3;
+  er.Banks        = FLASH_BANK_1;
+  er.Sector       = sector;      /* ← 唯一的变化：扇区号从参数来，不再写死 */
+  er.NbSectors    = count;       /* ← 擦几个也从参数来 */
 
-  HAL_FLASH_Unlock();                          /* 解锁：不解除写保护，擦除指令会被拒绝 */
+  HAL_FLASH_Unlock();
 
-  /* 清掉可能残留的错误标志，否则上一次的旧错误会让这次直接返回失败 */
   __HAL_FLASH_CLEAR_FLAG(FLASH_FLAG_EOP   | FLASH_FLAG_OPERR  |
                          FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
                          FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
 
-  st = HAL_FLASHEx_Erase(&er, &sector_err);    /* 真正开始擦，这个函数会阻塞到擦完 */
+  st = HAL_FLASHEx_Erase(&er, &sector_err);
 
-  HAL_FLASH_Lock();                            /* 上锁：擦写完立刻保护起来 */
+  HAL_FLASH_Lock();
 
-  return (st == HAL_OK) ? 1U : 0U;             /* HAL_OK 才是真成功 */
+  return (st == HAL_OK) ? 1U : 0U;
 }
+
+/**
+  * @brief  把当前 App 备份到扇区 6，供断电时回滚
+  * @note   必须在擦 App 区之前调用。每次都会先清空扇区 6（旧备份标记随之失效）
+  * @retval 1 = 可以继续升级；0 = 备份区有问题，应当中止
+  */
+static uint8_t Flash_BackupApp(void)
+{
+  uint32_t flag, size, i;
+  uint8_t  b;
+  uint8_t  need;
+
+  flag = *(volatile uint32_t *)FLAG_ADDR;         /* 读 App 区的暗号 */
+  size = *(volatile uint32_t *)FLAG_SIZE_ADDR;    /* 读上一版固件的大小 */
+
+  /* 只有"暗号有效 + 大小合理"才值得备份；否则旧程序不完整，拷了也没用 */
+  need = (flag == FLAG_OK && size > 0U && size <= BACKUP_MAX) ? 1U : 0U;
+
+  /* 先清场：擦掉整个扇区 6。不管需不需要备份，旧的 BACKUP_OK 都在这一刻失效，
+     避免"这次没备份成功，下次却用上一版更旧的备份把 App 盖回去" */
+  if (Flash_EraseSectors(FLASH_SECTOR_6, 1U) == 0U) { return 0U; }
+
+  if (need == 0U) { return 1U; }                  /* 没有可备份的旧程序，清干净就继续 */
+
+  HAL_FLASH_Unlock();
+
+  __HAL_FLASH_CLEAR_FLAG(FLASH_FLAG_EOP   | FLASH_FLAG_OPERR  |
+                         FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
+                         FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
+
+  for (i = 0; i < size; i++)                      /* 一个字节一个字节搬过去 */
+  {
+    /* 读 Flash：不需要解锁，直接把地址当指针解引用就行 */
+    b = *(volatile uint8_t *)(APP_ADDR + i);
+
+    if (HAL_FLASH_Program(FLASH_TYPEPROGRAM_BYTE, BACKUP_DATA + i, (uint64_t)b) != HAL_OK)
+    {
+      HAL_FLASH_Lock();
+      return 0U;                                  /* 拷一半失败，标记不写，备份视为无效 */
+    }
+  }
+
+  /* 内容全拷完了，才写这两个标记。顺序不能反：标记是"备份完整"的唯一凭证 */
+  if (HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, BACKUP_ADDR, (uint64_t)BACKUP_OK) != HAL_OK)
+  {
+    HAL_FLASH_Lock();
+    return 0U;
+  }
+  if (HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, BACKUP_SIZE_ADDR, (uint64_t)size) != HAL_OK)
+  {
+    HAL_FLASH_Lock();
+    return 0U;
+  }
+
+  HAL_FLASH_Lock();
+  return 1U;
+}
+
 
 /**
   * @brief  把一段字节写进 Flash 指定地址
@@ -478,13 +536,13 @@ static void Frame_Parse(void)
             break;
 
           case CMD_START:                         /* 开始升级 */
-            ok = Flash_EraseApp();                /* 擦 App 区，1 = 成功 */
+            ok = Flash_BackupApp();               /* 先备份旧程序，1 = 可以继续 */
+            if (ok != 0U) { ok = Flash_EraseSectors(FLASH_SECTOR_4, 2U); }   /* 再擦 App 区 */
             if (ok != 0U)
             {
-              fw_stage   = 1;                     /* 允许收数据帧 */
-              write_addr = APP_ADDR; 				/* 写指针回到 App 区开头 */
-			  fw_size    = 0;                     /* 新一轮升级，从 0 开始数 */
-
+              fw_stage   = 1;
+              write_addr = APP_ADDR;
+              fw_size    = 0;
             }
             break;
 
