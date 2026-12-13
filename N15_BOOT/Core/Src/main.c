@@ -460,14 +460,16 @@ static uint8_t Flash_WriteFlag(uint32_t size)
                          FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
                          FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
 
-  /* 一次写 4 字节（WORD）。地址 0x0803FF00 是 4 的整数倍，满足对齐要求 */
-  if (HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, FLAG_ADDR, (uint64_t)size) != HAL_OK)
+  /* 第一格：暗号本身，永远写 FLAG_OK，和固件大小无关。
+     ⚠️ 这里曾经被误写成 (uint64_t)size，后果 = 暗号格里存的是"大小"，
+     跳转检查永远看不到 0xA5A5A5A5 → App 再也跳不进去，而且不报任何错 */
+  if (HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, FLAG_ADDR, (uint64_t)FLAG_OK) != HAL_OK)
   {
     HAL_FLASH_Lock();                    /* 失败也要上锁，别把 Flash 一直敞着 */
     return 0U;
   }
 
-    /* 新增：把这次写入的总字节数存进第二格，下次 START 备份时要用它 */
+    /* 第二格：把这次写入的总字节数存进去，下次 START 备份时要用它 */
   if (HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, FLAG_SIZE_ADDR, (uint64_t)size) != HAL_OK)
   {
     HAL_FLASH_Lock();
