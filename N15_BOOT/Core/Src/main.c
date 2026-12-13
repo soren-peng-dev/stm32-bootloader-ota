@@ -45,6 +45,11 @@
 #define FLAG_ADDR   0x0803FF00U   /* 暗号落点：App 区最后一页的开头（在扇区 5 里） */
 #define FLAG_OK     0xA5A5A5A5U   /* 暗号内容。这个数没有含义，只要"写进去了"就代表升级走完了 */
 #define APP_LIMIT   0x2FF00U      /* 固件能用的最大长度 = 192KB - 256，留出最后一页给暗号 */
+#define FLAG_SIZE_ADDR   0x0803FF04U   /* 暗号页第二格：这次到底写进去了多少字节 */
+#define BACKUP_ADDR      0x08040000U   /* 备份区起点 = 扇区 6，128 KB */
+#define BACKUP_OK        0x5A5A5A5AU   /* 备份区自己的暗号：备份拷完了才写 */
+#define BACKUP_SIZE_ADDR 0x08040004U   /* 备份区第二格：这份备份有多大 */
+#define BACKUP_DATA      0x08040008U   /* 备份内容从这里开始 */
 
 /* USER CODE END PD */
 
@@ -67,6 +72,7 @@ static uint16_t frameData  = 0;        /* 数据段占几个字节 */
 static uint8_t  parseState = 0;        /* 0 = 找 55；1 = 等 AA；2 = 正在收 */
 static uint8_t fw_stage = 0;    /* 升级阶段：0 = 空闲；1 = 已收到开始帧，正在收数据 */
 static uint32_t write_addr = 0;   /* 下一帧数据写到哪个地址；收到开始帧时重置为 APP_ADDR */
+static uint32_t fw_size = 0;   /* 本次升级累计写入了多少字节；END 时存进暗号页 */
 
 /* USER CODE END PV */
 
@@ -381,6 +387,12 @@ static uint8_t Flash_WriteFlag(void)
     return 0U;
   }
 
+    /* 新增：把这次写入的总字节数存进第二格，下次 START 备份时要用它 */
+  if (HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, FLAG_SIZE_ADDR, (uint64_t)fw_size) != HAL_OK)
+  {
+    HAL_FLASH_Lock();
+    return 0U;
+  }
   HAL_FLASH_Lock();
   return 1U;
 }
@@ -470,7 +482,9 @@ static void Frame_Parse(void)
             if (ok != 0U)
             {
               fw_stage   = 1;                     /* 允许收数据帧 */
-              write_addr = APP_ADDR;              /* 写指针回到 App 区开头 */
+              write_addr = APP_ADDR; 				/* 写指针回到 App 区开头 */
+			  fw_size    = 0;                     /* 新一轮升级，从 0 开始数 */
+
             }
             break;
 
@@ -491,6 +505,8 @@ static void Frame_Parse(void)
             else
             {
               write_addr += frameData;            /* 写成功，指针往前推 */
+			  fw_size += frameData;               /* 记账：这一帧又写进去这么多 */
+
             }
             break;
 
