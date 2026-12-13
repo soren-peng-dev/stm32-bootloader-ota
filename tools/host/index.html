@@ -140,6 +140,7 @@
     <p class="hint">发 4 组用例，确认帧协议在真机上对得上，全 PASS 才算过。用 <code>0x00</code> 探针指令，<b>不擦不写 Flash</b>，随时可跑。</p>
     <button id="btnDiag" disabled>跑 4 组用例</button>
     <button id="btnCut" disabled>模拟断电（只擦不写）</button>
+    <button id="btnStatus" disabled>读状态</button>
     <div id="diagResult" style="margin-top:10px"></div>
   </div>
 
@@ -175,6 +176,7 @@ const CMD_PING  = 0x00;   // 探针：boot 只回 OK 不做事，诊断用，零
 const CMD_START = 0x01;
 const CMD_DATA = 0x02;
 const CMD_END = 0x03;
+const CMD_STATUS = 0x04;  // 读状态：boot 回 7 个十六进制数字（4 个 Flash + 3 个回滚诊断）
 const CHUNK = 256;
 
 let port = null;
@@ -304,6 +306,7 @@ function setConn(on, text) {
   $("btnClose").disabled = !on;
   $("btnDiag").disabled = !on || busy;
   $("btnCut").disabled = !on || busy;
+  $("btnStatus").disabled = !on || busy;
   $("btnUpgrade").disabled = !on || busy || !$("fileBin").files.length;
 }
 
@@ -401,10 +404,15 @@ async function simulateCut() {
   setConn(true, "已连接（115200）");
 
   if (r === "OK") {
-    log("App 区已擦空、暗号没写。现在按板子复位键：应该灯常亮、不跳 App。", "line-ok");
+    log("App 区已擦空、暗号没写，备份区仍是完好的。现在按板子复位键，数灯。", "line-ok");
+    log("预期：3 快闪 → 5 短闪 → 3 短闪。中间那 5 下就是从备份区把旧程序救回来了。", "line-ok");
     $("progressText").textContent = "已模拟断电：App 区空 + 无暗号";
   } else {
     log("开始帧失败：" + (r === "" ? "超时" : r === "ERR" ? "串口已断开" : r), "line-bad");
+    if (r === "" || r === "ERR") {
+      log("多半是板子已经跳到 App 了：boot 跳转前会把 USB 关掉，这时没人接数据。", "line-bad");
+      log("正确顺序：按板子复位键 → 灯快闪 3 下后常亮 → 重新点「连接串口」→ 再点这个按钮。", "line-bad");
+    }
     $("progressText").textContent = "模拟失败，什么都没改";
   }
 }
@@ -489,7 +497,72 @@ async function upgrade() {
 /* ---------- 事件绑定 ---------- */
 $("btnConnect").addEventListener("click", connect);
 $("btnClose").addEventListener("click", disconnect);
+/* ---------- 读状态：把 Flash 里的 4 个数字 + 回滚诊断的 3 个数字拿回来看 ---------- */
+const RB_TEXT = {
+  0: "没进回滚（Boot_TryRollback 压根没被调用，或 RAM 被复位过）",
+  1: "App 暗号读出来是好的，回滚自己跳过了（和 FL 显示矛盾，说明读的地方不一致）",
+  2: "备份暗号无效或大小不合理，不敢回滚",
+  3: "擦除 App 区失败（扇区 4/5 没擦成）",
+  4: "往 App 区拷字节失败（拷到一半停下了）",
+  5: "内容拷完了，但写完成暗号失败",
+  6: "回滚走到底了，救回来了"
+};
+const SR_BIT = [
+  [0, "EOP 操作结束"], [1, "OPERR 操作错"], [4, "WRPERR 写保护"],
+  [5, "PGAERR 地址没对齐"], [6, "PGPERR 并行度错"], [7, "PGSERR 编程顺序错"],
+  [8, "RDERR 读保护错"], [16, "BSY 还在忙"]
+];
+function srText(sr) {
+  const n = parseInt(sr, 16);
+  if (n === 0) return "0（干净，硬件没报错）";
+  return SR_BIT.filter(([bit]) => n & (1 << bit)).map(([, t]) => t).join(" + ") || "0x" + sr;
+}
+
+async function readStatus() {
+  busy = true;
+  setConn(true, "已连接（115200）");
+  log("读状态：向 boot 要 7 个数字", "line-dim");
+
+  const r = await sendFrame(buildFrame(CMD_STATUS), 3000);
+  busy = false;
+  setConn(true, "已连接（115200）");
+
+  if (!r) {
+    log("超时：板子多半已经跑到 App 里去了。先按复位键，等灯常亮，重新点「连接串口」再试。", "line-bad");
+    return;
+  }
+
+  const parts = r.trim().split(/\s+/);
+  if (parts.length < 7) {
+    log("返回内容不是预期格式：" + JSON.stringify(r), "line-bad");
+    return;
+  }
+
+  const [fl, fs, bk, bs, rb, rw, sr] = parts;
+  log("FL=" + fl + "  FS=" + fs + "  BK=" + bk + "  BS=" + bs +
+      "  RB=" + rb + "  RW=" + rw + "  SR=" + sr, "line-ok");
+
+  const bsNum = parseInt(bs, 16);
+  log("App 区暗号 FL=" + fl + (fl === "A5A5A5A5" ? "  → 有效，不需要回滚" : "  → 无效，应该触发回滚"),
+      fl === "A5A5A5A5" ? "line-ok" : "line-bad");
+  log("备份暗号 BK=" + bk + (bk === "5A5A5A5A" ? "  → 备份有效" : "  → 备份无效"),
+      bk === "5A5A5A5A" ? "line-ok" : "line-bad");
+  log("备份大小 BS=" + bs + (bsNum > 0 && bsNum < 131064 ? "（" + bsNum + " 字节，合理）" : "（不合理）"),
+      bsNum > 0 && bsNum < 131064 ? "line-ok" : "line-bad");
+
+  const rbNum = parseInt(rb, 16);
+  log("回滚走到哪一步 RB=" + rbNum + "  → " + (RB_TEXT[rbNum] || "未知"),
+      rbNum === 6 ? "line-ok" : "line-bad");
+  if (rbNum === 4) {
+    log("拷字节失败位置 RW=" + parseInt(rw, 16) + "（从 App 区起点算第几个字节）", "line-bad");
+  }
+  if (rbNum === 3 || rbNum === 4 || rbNum === 5) {
+    log("硬件错误位 SR=0x" + sr + "  → " + srText(sr), "line-bad");
+  }
+}
+
 $("btnDiag").addEventListener("click", () => { if (!busy) runDiag(); });
+$("btnStatus").addEventListener("click", () => { if (!busy) readStatus(); });
 $("btnCut").addEventListener("click", () => { if (!busy) simulateCut(); });
 $("btnUpgrade").addEventListener("click", () => { if (!busy) upgrade(); });
 

@@ -41,6 +41,7 @@
 #define CMD_START  0x01U    /* 上位机说：我要开始升级了，去擦 Flash */
 #define CMD_DATA   0x02U    /* 上位机说：这 256 字节写进 Flash */
 #define CMD_END    0x03U    /* 上位机说：发完了 */
+#define CMD_STATUS 0x04U    /* 读状态：把 Flash 里的关键数字回给上位机，排查用 */
 #define APP_SIZE   0x30000U   /* App 区大小 = 192 KB，写超过这个界限就拒绝 */
 #define FLAG_ADDR   0x0803FF00U   /* 暗号落点：App 区最后一页的开头（在扇区 5 里） */
 #define FLAG_OK     0xA5A5A5A5U   /* 暗号内容。这个数没有含义，只要"写进去了"就代表升级走完了 */
@@ -75,6 +76,11 @@ static uint8_t fw_stage = 0;    /* 升级阶段：0 = 空闲；1 = 已收到开�
 static uint32_t write_addr = 0;   /* 下一帧数据写到哪个地址；收到开始帧时重置为 APP_ADDR */
 static uint32_t fw_size = 0;   /* 本次升级累计写入了多少字节；END 时存进暗号页 */
 
+/* 回滚诊断三兄弟：把"进没进回滚、死在哪一步、硬件报了什么错"记在 RAM 里，等上位机来问 */
+static uint32_t rb_step = 0;   /* 0=没进回滚 1=App暗号有效直接跳过 2=备份无效 3=擦除失败 4=拷字节失败 5=写暗号失败 6=成功 */
+static uint32_t rb_arg  = 0;   /* 附带的一个数：拷字节时死在第几个字节（其他情况填 0） */
+static uint32_t rb_sr   = 0;   /* 失败那一刻 FLASH->SR 的原样快照：哪个错误位亮了，一眼看出是写保护还是编程顺序错 */
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -85,7 +91,10 @@ static uint8_t Flash_WriteApp(uint32_t addr, const uint8_t *p, uint32_t n);
 static uint8_t Flash_BackupApp(void);  
 static uint8_t Ring_Pop(uint8_t *out);
 static void    Frame_Parse(void);
-static uint8_t Flash_WriteFlag(void );
+static uint8_t Flash_WriteFlag(uint32_t size);   /* 原来是 Flash_WriteFlag(void) */
+static uint8_t Boot_TryRollback(void);
+static void    Report_Status(void);
+
 /* USER CODE END PFP */
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
@@ -141,6 +150,19 @@ int main(void)
     HAL_Delay(120);                                           /* 亮 120 ms */
     HAL_GPIO_WritePin(GPIOC, GPIO_PIN_13, GPIO_PIN_SET);      /* 高电平 = 灯灭 */
     HAL_Delay(380);                                           /* 灭 380 ms，一个周期 500 ms */
+  }
+
+    /* 上电自检：App 坏了就试着从备份区救回来 */
+  if (Boot_TryRollback() != 0U)
+  {
+    for (i = 0; i < 5; i++)          /* 5 短闪 = "刚才是从备份恢复的"，和开机的 3 下区分 */
+    {
+      HAL_GPIO_WritePin(GPIOC, GPIO_PIN_13, GPIO_PIN_RESET);
+      HAL_Delay(80);
+      HAL_GPIO_WritePin(GPIOC, GPIO_PIN_13, GPIO_PIN_SET);
+      HAL_Delay(200);
+    }
+    g_boot_jump_req = 1;             /* 已经救回来了，不必再等主机，直接去跳转 */
   }
 
   /* ---- 升级模式：主机在就无限期等；主机不在（没插线/插的是充电器）5 s 后跳 App ---- */
@@ -429,7 +451,7 @@ static uint8_t Flash_WriteApp(uint32_t addr, const uint8_t *p, uint32_t n)
   * @note   只能在收到 END 时调。这页在 START 时已被擦成 0xFF，直接写即可
   * @retval 1 = 成功；0 = 失败
   */
-static uint8_t Flash_WriteFlag(void)
+static uint8_t Flash_WriteFlag(uint32_t size)
 {
   HAL_FLASH_Unlock();                    /* 解锁才允许编程 */
 
@@ -439,14 +461,14 @@ static uint8_t Flash_WriteFlag(void)
                          FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
 
   /* 一次写 4 字节（WORD）。地址 0x0803FF00 是 4 的整数倍，满足对齐要求 */
-  if (HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, FLAG_ADDR, (uint64_t)FLAG_OK) != HAL_OK)
+  if (HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, FLAG_ADDR, (uint64_t)size) != HAL_OK)
   {
     HAL_FLASH_Lock();                    /* 失败也要上锁，别把 Flash 一直敞着 */
     return 0U;
   }
 
     /* 新增：把这次写入的总字节数存进第二格，下次 START 备份时要用它 */
-  if (HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, FLAG_SIZE_ADDR, (uint64_t)fw_size) != HAL_OK)
+  if (HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, FLAG_SIZE_ADDR, (uint64_t)size) != HAL_OK)
   {
     HAL_FLASH_Lock();
     return 0U;
@@ -456,6 +478,99 @@ static uint8_t Flash_WriteFlag(void)
 }
 
 
+/**
+  * @brief  上电检查：App 区暗号无效时，尝试从备份区恢复
+  * @note   这个动作可以反复重来（幂等）：拷一半失败不写暗号，下次上电接着拷
+  * @retval 1 = 确实做了一次回滚；0 = 没回滚（不需要 或 没条件）
+  */
+static uint8_t Boot_TryRollback(void)
+{
+  uint32_t flag, bflag, bsize, i;
+  uint8_t  b;
+
+  flag = *(volatile uint32_t *)FLAG_ADDR;
+  if (flag == FLAG_OK) { rb_step = 1U; return 0U; }        /* App 区是好的，什么都不用做 */
+
+  bflag = *(volatile uint32_t *)BACKUP_ADDR;        /* 备份区暗号 */
+  bsize = *(volatile uint32_t *)BACKUP_SIZE_ADDR;   /* 备份有多大 */
+
+  /* 备份必须"标记有效 + 大小合理"两条都满足，才敢往 App 区写。
+     只查一条的话，半截备份也会被当成好备份拷回去 */
+  if (bflag != BACKUP_OK || bsize == 0U || bsize > BACKUP_MAX) { rb_step = 2U; return 0U; }
+
+  if (Flash_EraseSectors(FLASH_SECTOR_4, 2U) == 0U)          /* 先腾空 App 区 */
+  {
+    rb_step = 3U;                                            /* 记账：死在擦除 */
+    rb_sr   = FLASH->SR;                                     /* 把硬件报的错误快照存下来 */
+    return 0U;
+  }
+
+  HAL_FLASH_Unlock();
+
+  __HAL_FLASH_CLEAR_FLAG(FLASH_FLAG_EOP   | FLASH_FLAG_OPERR  |
+                         FLASH_FLAG_WRPERR | FLASH_FLAG_PGAERR |
+                         FLASH_FLAG_PGPERR | FLASH_FLAG_PGSERR);
+
+  for (i = 0; i < bsize; i++)
+  {
+    b = *(volatile uint8_t *)(BACKUP_DATA + i);      /* 从备份区读 */
+    if (HAL_FLASH_Program(FLASH_TYPEPROGRAM_BYTE, APP_ADDR + i, (uint64_t)b) != HAL_OK)
+    {
+      rb_step = 4U;                                  /* 记账：死在拷字节 */
+      rb_arg  = i;                                   /* 记下死在第几个字节 */
+      rb_sr   = FLASH->SR;                           /* 硬件错误快照 */
+      HAL_FLASH_Lock();
+      return 0U;        /* 拷一半失败：暗号没写，App 区仍被判无效，下次上电再试 */
+    }
+  }
+
+  HAL_FLASH_Lock();
+
+  /* 拷完了才写暗号，等于给这次回滚盖个"已完成"的章 */
+  if (Flash_WriteFlag(bsize) == 0U)
+  {
+    rb_step = 5U;                                    /* 记账：死在写暗号 */
+    rb_sr   = FLASH->SR;
+    return 0U;
+  }
+
+  rb_step = 6U;                                      /* 6 = 一路走到底，救回来了 */
+  return 1U;
+}
+
+/**
+  * @brief  把 Flash 里的 4 个数字 + 回滚诊断的 3 个数字回读给上位机
+  * @note   只读不写。7 组数字各 8 个十六进制字符，正好 64 字节（USB 一次能发满的最大包）
+  */
+static void Report_Status(void)
+{
+  static const char HX[] = "0123456789ABCDEF";   /* 十六进制字符表 */
+  char     buf[64];                              /* 放结果的临时区：7×9 = 63 字符 + 回车换行 */
+  uint32_t v[7];
+  uint32_t k, j;
+
+  v[0] = *(volatile uint32_t *)FLAG_ADDR;          /* App 区暗号：A5A5A5A5 = 完好，FFFFFFFF = 无效 */
+  v[1] = *(volatile uint32_t *)FLAG_SIZE_ADDR;     /* App 区记下的固件大小 */
+  v[2] = *(volatile uint32_t *)BACKUP_ADDR;        /* 备份区暗号：5A5A5A5A = 完好 */
+  v[3] = *(volatile uint32_t *)BACKUP_SIZE_ADDR;   /* 备份区记下的固件大小 */
+  v[4] = rb_step;                                  /* 回滚走到哪一步：0~6，见 PV 区注释 */
+  v[5] = rb_arg;                                   /* 拷字节失败时的字节序号 */
+  v[6] = rb_sr;                                    /* 失败瞬间 FLASH->SR 的快照 */
+
+  for (k = 0; k < 7U; k++)                 /* 七组数字逐个转成 8 个字符 */
+  {
+    for (j = 0; j < 8U; j++)               /* 从最高 4 位开始，一组 32 位 = 8 个十六进制字符 */
+    {
+      buf[k * 9U + j] = HX[(v[k] >> ((7U - j) * 4U)) & 0xFU];
+    }
+    buf[k * 9U + 8U] = ' ';                /* 每组后面空一格，方便上位机按空格切开 */
+  }
+
+  buf[62] = '\r';                          /* 最后一组后面那个空格换成回车换行 */
+  buf[63] = '\n';
+
+  CDC_Transmit_FS((uint8_t *)buf, 64U);    /* 一次发出去（正好 64 字节，一个 USB 包） */
+}
 
 /**
   * @brief  从环形缓冲取出一个字节（和 Boot_PushBytes 配对的"取"）
@@ -535,6 +650,10 @@ static void Frame_Parse(void)
           case CMD_PING:                          /* 探针：不做事，只让下面的 OK 发出去 */
             break;
 
+          case CMD_STATUS:                        /* 读状态：先把 6 个数字回出去，再回 OK */
+            Report_Status();
+            break;
+
           case CMD_START:                         /* 开始升级 */
             ok = Flash_BackupApp();               /* 先备份旧程序，1 = 可以继续 */
             if (ok != 0U) { ok = Flash_EraseSectors(FLASH_SECTOR_4, 2U); }   /* 再擦 App 区 */
@@ -571,7 +690,7 @@ static void Frame_Parse(void)
 
           case CMD_END:                           /* 发完了 */
             fw_stage = 0;                         /* 回到空闲，允许下一轮升级 */
-            ok = Flash_WriteFlag();               /* 写暗号：只有这一步成功，才敢跳 */
+            ok = Flash_WriteFlag(fw_size);
             if (ok != 0U) { g_boot_jump_req = 1; }
             break;
 
