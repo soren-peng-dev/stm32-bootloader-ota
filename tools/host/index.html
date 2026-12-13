@@ -137,7 +137,7 @@
 
   <div class="card">
     <h2>诊断</h2>
-    <p class="hint">发 4 组用例，确认帧协议在真机上对得上。全 PASS 才算第②步过关。</p>
+    <p class="hint">发 4 组用例，确认帧协议在真机上对得上，全 PASS 才算过。用 <code>0x00</code> 探针指令，<b>不擦不写 Flash</b>，随时可跑。</p>
     <button id="btnDiag" disabled>跑 4 组用例</button>
     <div id="diagResult" style="margin-top:10px"></div>
   </div>
@@ -147,7 +147,7 @@
     <p class="hint">选 Keil 编出来的 .bin，点开始。每帧收到 OK 才发下一帧，失败自动重发 3 次。</p>
     <div class="row">
       <input type="file" id="fileBin" accept=".bin">
-      <span class="muted" id="fileInfo">未选择文件</span>
+      <span class="muted" id="fileInfo">—</span>
     </div>
     <div class="progress"><div id="bar"></div></div>
     <div class="row">
@@ -155,7 +155,8 @@
       <button id="btnUpgrade" disabled>开始升级</button>
     </div>
     <p class="warn">
-      当前阶段只验证传输链路，<b>还不会真的写 Flash</b>。要等第③步加上擦写指令，这里才会真的换程序。
+      这一步会<b>真的写 Flash</b>：先擦 App 区（192 KB，3~6 秒，期间勿断电），再逐帧写入。
+      擦除中若提示 USB 掉线属已知现象，断线后重连、重新点开始即可。
     </p>
   </div>
 
@@ -169,6 +170,7 @@
 "use strict";
 
 const MAGIC = [0x55, 0xAA];
+const CMD_PING  = 0x00;   // 探针：boot 只回 OK 不做事，诊断用，零副作用
 const CMD_START = 0x01;
 const CMD_DATA = 0x02;
 const CMD_END = 0x03;
@@ -342,15 +344,15 @@ async function runDiag() {
 
   const text = new TextEncoder().encode("hello");
   const cases = [
-    makeCase("1 正常帧 hello",              buildFrame(CMD_DATA, text), "OK"),
+    makeCase("1 正常帧 hello",              buildFrame(CMD_PING, text), "OK"),
     makeCase("2 数据改坏 hello→HELLO",      (() => {
-      const f = buildFrame(CMD_DATA, text);
+      const f = buildFrame(CMD_PING, text);
       f[5] = 0x48;                          // 把 h 改成 H，帧尾 CRC 不动
       return f;
     })(), "CRC FAIL"),
     makeCase("3 前面塞垃圾字节再发",        (() => {
       const junk = new Uint8Array([0x00, 0xFF, 0x13, 0x55, 0x55]);
-      const f = buildFrame(CMD_DATA, text);
+      const f = buildFrame(CMD_PING, text);
       const out = new Uint8Array(junk.length + f.length);
       out.set(junk, 0); out.set(f, junk.length);
       return out;
@@ -358,7 +360,7 @@ async function runDiag() {
     makeCase("4 256 字节满帧",              (() => {
       const d = new Uint8Array(256);
       for (let i = 0; i < 256; i++) d[i] = i;
-      return buildFrame(CMD_DATA, d);
+      return buildFrame(CMD_PING, d);
     })(), "OK"),
   ];
 
@@ -396,6 +398,20 @@ async function upgrade() {
   const t0 = performance.now();
   let resent = 0;
 
+  // ---- 第 0 步：开始帧，让 boot 擦 App 区。擦 192KB 要 3~6 秒，超时给足 15 秒 ----
+  log("发送开始帧，boot 正在擦除 App 区（192 KB，约 3~6 秒），请勿断电", "line-dim");
+  $("progressText").textContent = "正在擦除 Flash…";
+  const startReply = await sendFrame(buildFrame(CMD_START), 15000);
+  if (startReply !== "OK") {
+    log("开始帧失败（" + (startReply === "" ? "超时，可能是擦除期间 USB 掉线" : startReply) +
+        "），已中止。板子仍在 boot，可重新点开始。", "line-bad");
+    $("progressText").textContent = "擦除失败，已中止";
+    busy = false;
+    setConn(true, "已连接（115200）");
+    return;
+  }
+  log("擦除完成", "line-ok");
+
   for (let i = 0; i < total; i++) {
     const chunk = buf.subarray(i * CHUNK, (i + 1) * CHUNK);
     const frame = buildFrame(CMD_DATA, chunk);
@@ -425,11 +441,19 @@ async function upgrade() {
     }
   }
 
+  // ---- 第 N+1 步：结束帧，告诉 boot 收完了 ----
+  const endReply = await sendFrame(buildFrame(CMD_END), 3000);
+  if (endReply !== "OK") {
+    log("结束帧未确认（" + (endReply === "" ? "超时" : endReply) + "），固件已写入但 boot 不知道收完了", "line-bad");
+  } else {
+    log("结束帧已确认，boot 已收完", "line-ok");
+  }
+
   const dt = (performance.now() - t0) / 1000;
   const kbs = buf.length / dt / 1024;
   $("progressText").textContent = "完成：共 " + total + " 帧，重发 " + resent +
     " 次，用时 " + dt.toFixed(2) + " 秒，约 " + kbs.toFixed(1) + " KB/s";
-  log("传输完成，链路通过（尚未写 Flash）", "line-ok");
+  log("升级流程结束。按一下板子复位键，看是否跳到新程序", "line-ok");
   busy = false;
   setConn(true, "已连接（115200）");
 }
@@ -443,7 +467,7 @@ $("btnUpgrade").addEventListener("click", () => { if (!busy) upgrade(); });
 $("fileBin").addEventListener("change", () => {
   const f = $("fileBin").files[0];
   if (!f) {
-    $("fileInfo").textContent = "未选择文件";
+    $("fileInfo").textContent = "—";
   } else {
     const frames = Math.ceil(f.size / CHUNK);
     $("fileInfo").textContent = f.name + "　" + f.size + " 字节　→ " + frames + " 帧";

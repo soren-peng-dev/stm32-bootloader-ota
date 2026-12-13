@@ -37,6 +37,7 @@
 #define APP_ADDR  0x08010000U
 #define FRAME_BUF_SIZE  512U   /* 传送带长度（字节）。一帧最大 265，512 能装下将近两帧 */
 #define FRAME_MAX  265U   /* 一帧最大：5 字节头 + 256 数据 + 4 校验 */
+#define CMD_PING   0x00U    /* 探针：只回 OK，什么都不做。诊断用例专用，零副作用 */
 #define CMD_START  0x01U    /* 上位机说：我要开始升级了，去擦 Flash */
 #define CMD_DATA   0x02U    /* 上位机说：这 256 字节写进 Flash */
 #define CMD_END    0x03U    /* 上位机说：发完了 */
@@ -421,6 +422,9 @@ static void Frame_Parse(void)
 
         switch (frameBuf[2])                      /* 第二步看这一帧要我干什么 */
         {
+          case CMD_PING:                          /* 探针：不做事，只让下面的 OK 发出去 */
+            break;
+
           case CMD_START:                         /* 开始升级 */
             ok = Flash_EraseApp();                /* 擦 App 区，1 = 成功 */
             if (ok != 0U)
