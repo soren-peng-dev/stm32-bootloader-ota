@@ -413,7 +413,7 @@ async function simulateCut() {
     setConn(true, "已连接（115200）");
     log("先别点：App 区暗号是 " + p[0] + "（无效），板子上没有可备份的旧程序。", "line-bad");
     log("这时候发开始帧，只会把扇区 6 的备份擦掉，什么也备不回来——退路就彻底没了。", "line-bad");
-    log("正确顺序：先在下面「升级」区选 N15_APP.bin → 开始升级，把 App 恢复（FL 变回 A5A5A5A5），再来点这个按钮。", "line-ok");
+    log("正确顺序：先在下面「升级」区选 application.bin → 开始升级，把 App 恢复（FL 变回 A5A5A5A5），再来点这个按钮。", "line-ok");
     $("progressText").textContent = "已拦下：App 无效，做不出备份";
     return;
   }

@@ -1,7 +1,7 @@
 # ---- 只跟踪项目二的两个工程，text 下其余学习工程不入库 ----
 /*
-!/N15_BOOT/
-!/N15_APP/
+!/bootloader/
+!/application/
 !/tools/
 !/.gitignore
 !/README.md
@@ -13,8 +13,8 @@
 /tools/__pycache__/
 
 # ---- Keil 编译输出（每次编译都变，进仓库会污染历史）----
-N15_BOOT/MDK-ARM/N15_BOOT/
-N15_APP/MDK-ARM/N15_APP/
+bootloader/MDK-ARM/bootloader/
+application/MDK-ARM/application/
 
 # ---- Keil 窗口布局（记录本机屏幕位置，换机器就变）----
 *.uvguix.*

@@ -7,7 +7,7 @@
 
   <Targets>
     <Target>
-      <TargetName>N15_APP</TargetName>
+      <TargetName>application</TargetName>
       <ToolsetNumber>0x4</ToolsetNumber>
       <ToolsetName>ARM-ADS</ToolsetName>
       <pCCUsed>6240000::V6.24::ARMCLANG</pCCUsed>
@@ -48,8 +48,8 @@
             <NotGenerated>0</NotGenerated>
             <InvalidFlash>1</InvalidFlash>
           </TargetStatus>
-          <OutputDirectory>N15_APP\</OutputDirectory>
-          <OutputName>N15_APP</OutputName>
+          <OutputDirectory>application\</OutputDirectory>
+          <OutputName>application</OutputName>
           <CreateExecutable>1</CreateExecutable>
           <CreateLib>0</CreateLib>
           <CreateHexFile>1</CreateHexFile>
@@ -509,7 +509,7 @@
       <component Cclass="CMSIS" Cgroup="CORE" Cvendor="ARM" Cversion="6.2.0" condition="ARMv6_7_8-M Device" ymlID="CMSIS:CORE">
         <package name="CMSIS" schemaVersion="1.7.53" url="https://www.keil.com/pack/" vendor="ARM" version="6.3.0"/>
         <targetInfos>
-          <targetInfo name="N15_APP"/>
+          <targetInfo name="application"/>
         </targetInfos>
       </component>
     </components>

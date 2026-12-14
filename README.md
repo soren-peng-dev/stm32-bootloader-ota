@@ -112,10 +112,10 @@ LED codes: **3 fast blinks** = bootloader alive, **5 short blinks** = recovered 
 ## Repository layout
 
 ```
-N15_BOOT/     bootloader project (Keil MDK, armclang/AC6)
-N15_APP/      application project, linked at 0x08010000
-tools/host/   web-based host (Web Serial API: upgrade, status readout, power-loss simulation)
-tools/        Python host, fake device for offline protocol tests
+bootloader/    bootloader project (Keil MDK, armclang/AC6)
+application/   application project, linked at 0x08010000
+tools/host/    web-based host (Web Serial API: upgrade, status readout, power-loss simulation)
+tools/         Python host, fake device for offline protocol tests
 ```
 
 Build outputs (`*.axf`, `*.hex`, `*.bin`, `*.map`) are intentionally not tracked.
@@ -124,9 +124,9 @@ Build outputs (`*.axf`, `*.hex`, `*.bin`, `*.map`) are intentionally not tracked
 
 ## Build and flash
 
-1. Open `N15_BOOT/MDK-ARM/N15_BOOT.uvprojx` in Keil MDK (armclang v6), build, flash at `0x08000000`.
-2. Open `N15_APP/MDK-ARM/N15_APP.uvprojx`, build — the linker places the image at `0x08010000`. Do **not** flash it directly; it is meant to be uploaded through the bootloader.
-3. Generate `N15_APP.bin` (from `fromelf --bin`) for the upload step.
+1. Open `bootloader/MDK-ARM/bootloader.uvprojx` in Keil MDK (armclang v6), build, flash at `0x08000000`.
+2. Open `application/MDK-ARM/application.uvprojx`, build — the linker places the image at `0x08010000`. Do **not** flash it directly; it is meant to be uploaded through the bootloader.
+3. Generate `application.bin` (from `fromelf --bin`) for the upload step.
 
 Both projects were generated with STM32CubeMX for the F411CEU6 and use the HAL library.
 

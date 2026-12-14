@@ -2,7 +2,7 @@
 """
 假 boot —— 在 PC 上冒充单片机，用来在没有板子时验证上位机
 
-它做的事和 N15_BOOT 里的 Frame_Parse 完全一样：
+它做的事和 bootloader 里的 Frame_Parse 完全一样：
   从串口收字节 -> 状态机找 55 AA -> 攒满一帧 -> 算 CRC -> 回 OK / CRC FAIL
 
 故意保留了一个能力：--drop N 表示"每收到 N 帧就故意不回一次"。
