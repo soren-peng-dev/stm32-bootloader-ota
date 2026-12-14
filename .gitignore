@@ -4,6 +4,8 @@
 !/N15_APP/
 !/tools/
 !/.gitignore
+!/README.md
+!/LICENSE
 
 # ---- 上位机工具目录：只收脚本，不收测试数据和缓存 ----
 /tools/*.bin
