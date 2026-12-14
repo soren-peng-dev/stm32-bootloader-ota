@@ -20,20 +20,22 @@ No external USB-to-UART chip is needed — the MCU's native USB peripheral is us
 
 ## Flash layout
 
-```
-0x08000000  ┌──────────────────────────────┐
-            │  Bootloader            64 KB │  sectors 0-3, never erased by OTA
-0x08010000  ├──────────────────────────────┤
-            │  Application          192 KB │  sectors 4-5
-            │  ...                         │
-0x0803FF00  │    flag      0xA5A5A5A5      │  last 8 bytes of the app region
-0x0803FF04  │    fw_size                   │
-0x08040000  ├──────────────────────────────┤
-            │  Backup               128 KB │  sector 6
-            │    0x5A5A5A5A / size         │
-0x08040008  │    payload                   │
-0x08060000  └──────────────────────────────┘
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)"
+            srcset="https://raw.githubusercontent.com/soren-peng-dev/stm32-bootloader-ota/main/docs/flash-layout-dark.svg">
+    <img width="880" alt="Flash memory layout: bootloader 64 KB (sectors 0-3), application 192 KB (sectors 4-5) ending with a 256-byte flag page at 0x0803FF00, backup 128 KB (sector 6) starting with a 0x5A5A5A5A header"
+         src="https://raw.githubusercontent.com/soren-peng-dev/stm32-bootloader-ota/main/docs/flash-layout-light.svg">
+  </picture>
+</p>
+
+| Region            | Address range            | Size   | Sectors |
+|-------------------|--------------------------|--------|---------|
+| Bootloader        | `0x08000000`–`0x0800FFFF` | 64 KB  | 0–3     |
+| Application       | `0x08010000`–`0x0803FFFF` | 192 KB | 4–5     |
+| ↳ flag page       | `0x0803FF00` / `+4`       | 8 B    | —       |
+| Backup            | `0x08040000`–`0x0805FFFF` | 128 KB | 6       |
+| ↳ backup header   | `0x08040000` / `+4`       | 8 B    | —       |
 
 The flag page sits inside the app area on purpose: erasing the app region (sectors 4-5) invalidates the flag for free, with no extra erase step.
 
