@@ -67,18 +67,14 @@ The receiver parses byte by byte in three states (`find 0x55` → `expect 0xAA` 
 
 ## Boot decision flow
 
-```
-power on → 3 fast blinks
-        → read flag @ 0x0803FF00
-             ├─ == 0xA5A5A5A5 → wait up to 5 s for a host (USB not configured)
-             │                 → check stack pointer / reset vector / flag
-             │                 → jump to application
-             └─ != flag       → read backup flag @ 0x08040000
-                                  ├─ valid → erase sectors 4-5, copy back
-                                  │           byte by byte, write flag
-                                  │           → 5 short blinks → jump
-                                  └─ invalid → stay in bootloader (LED solid)
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)"
+            srcset="https://raw.githubusercontent.com/soren-peng-dev/stm32-bootloader-ota/main/docs/boot-flow-dark.svg">
+    <img width="880" alt="Boot decision flow: after 3 fast blinks the flag at 0x0803FF00 is checked; if valid the bootloader waits for a host, verifies the jump targets and jumps; if not it checks the backup flag at 0x08040000 and either copies the image back or stays in the bootloader"
+         src="https://raw.githubusercontent.com/soren-peng-dev/stm32-bootloader-ota/main/docs/boot-flow-light.svg">
+  </picture>
+</p>
 
 Three conditions must all pass before jumping:
 
